@@ -1,0 +1,149 @@
+"""
+============================================================
+CARLA Autonomous Driving Configuration
+============================================================
+
+This file contains all configurable parameters used across
+the autonomous driving project.
+
+Modify values here instead of changing individual modules.
+"""
+from pathlib import Path
+# ============================================================
+# Simulation
+# ============================================================
+
+TICK_DT = 0.10
+
+
+# ============================================================
+# Vehicle
+# ============================================================
+
+EGO_SPAWN_INDEX = 0
+DESTINATION_INDEX = 30
+TRAFFIC_COUNT = 10
+
+TARGET_SPEED_KMH = 18.0
+
+
+# ============================================================
+# Pure Pursuit Controller
+# ============================================================
+
+WHEEL_BASE = 2.8
+
+LOOKAHEAD_MIN = 4.0
+LOOKAHEAD_MAX = 12.0
+LOOKAHEAD_GAIN = 0.35
+
+MAX_STEER = 1.0
+MAX_STEER_DELTA = 0.08
+
+SEARCH_WINDOW = 25
+
+
+# ============================================================
+# Behavior Manager
+# ============================================================
+
+JUNCTION_LOOKAHEAD_DISTANCE = 10.0
+
+
+# ============================================================
+# PID Speed Controller
+# ============================================================
+
+MAX_THROTTLE = 1.0
+MAX_BRAKE = 1.0
+
+
+# ============================================================
+# Camera Sensor
+# ============================================================
+
+CAMERA_WIDTH = 400
+CAMERA_HEIGHT = 300
+CAMERA_FOV = 90
+
+
+# ============================================================
+# Radar Sensor
+# ============================================================
+
+RADAR_HORIZONTAL_FOV = 35
+
+RADAR_VERTICAL_FOV = 20
+
+RADAR_RANGE = 20
+
+
+# ============================================================
+# Collision
+# ============================================================
+
+COLLISION_HISTORY_LENGTH = 20
+
+
+# ============================================================
+# CNN Model
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+MODEL_PATH = BASE_DIR.parent / "models" / "checkpoints" / "best_model.keras"
+IMAGE_WIDTH = 200
+IMAGE_HEIGHT = 88
+
+INPUT_SHAPE = (IMAGE_HEIGHT, IMAGE_WIDTH, 3)
+
+
+# ============================================================
+# Future Adaptive Cruise Control
+# ============================================================
+
+ACC_DISTANCE = 12.0
+
+ACC_TIME_GAP = 1.5
+
+
+# ============================================================
+# Future Obstacle Avoidance
+# ============================================================
+
+EMERGENCY_BRAKE_DISTANCE = 4.0
+
+OBSTACLE_DETECTION_DISTANCE = 15.0
+
+
+# ============================================================
+# Future Traffic Light Handling
+# ============================================================
+
+TRAFFIC_LIGHT_STOP_DISTANCE = 10.0
+
+
+# ============================================================
+# Future Pedestrian Handling
+# ============================================================
+
+PEDESTRIAN_STOP_DISTANCE = 8.0
+
+
+# ============================================================
+# Future Lane Change
+# ============================================================
+
+LANE_CHANGE_DISTANCE = 20.0
+
+
+# ============================================================
+# Logging
+# ============================================================
+
+ENABLE_DEBUG_PRINTS = True
+JUNCTION_LOOKAHEAD_DISTANCE = 5.0
+
+FOLLOW_DISTANCE = 12.0
+
+ENABLE_BEHAVIOR_DEBUG = True

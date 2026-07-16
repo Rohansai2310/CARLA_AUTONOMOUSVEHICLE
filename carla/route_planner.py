@@ -1,0 +1,57 @@
+import carla
+
+from agents.navigation.global_route_planner import GlobalRoutePlanner
+
+
+class RoutePlanner:
+
+    def __init__(self, world, resolution=2.0):
+
+        self.world = world
+        self.map = world.get_map()
+
+        self.grp = GlobalRoutePlanner(
+            self.map,
+            resolution
+        )
+
+        self.route = []
+
+    def set_destination(
+        self,
+        start_location,
+        end_location
+    ):
+
+        self.route = self.grp.trace_route(
+            start_location,
+            end_location
+        )
+
+        print("=" * 60)
+        print(f"Route Generated : {len(self.route)} waypoints")
+        print("=" * 60)
+
+    def get_next_waypoint(self, vehicle_location):
+
+        while len(self.route) > 1:
+
+            waypoint = self.route[0][0]
+
+            if waypoint.transform.location.distance(vehicle_location) < 2.5:
+
+                self.route.pop(0)
+
+            else:
+
+                break
+
+        if len(self.route) == 0:
+
+            return None
+
+        return self.route[0][0]
+
+    def route_finished(self):
+
+        return len(self.route) == 0

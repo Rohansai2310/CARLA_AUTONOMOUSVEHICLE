@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual Environment
+.venv/
+
+# CARLA Simulator
+CARLA/
+CARLA_0.9.16/
+
+# Models
+models/checkpoints/
+*.keras
+*.h5
+
+# Datasets
+dataset/
+datasets/
+
+# Logs
+logs/
+plots/
+*.log
+
+# VS Code
+.vscode/
+
+# System
+.DS_Store
