@@ -1,6 +1,7 @@
 from enum import Enum
 import carla
 import config
+from perception.obstacle_types import ThreatLevel
 
 
 class BehaviorState(Enum):
@@ -10,6 +11,7 @@ class BehaviorState(Enum):
     STOP_AT_RED = 3
     STOP = 4
     EMERGENCY = 5
+    CAUTION = 6
 
 
 class BehaviorManager:
@@ -24,6 +26,7 @@ class BehaviorManager:
         vehicle,
         route,
         traffic_info=None,
+        obstacle_assessment=None,
     ):
 
         """
@@ -110,7 +113,13 @@ class BehaviorManager:
         # Priority Evaluation
         # --------------------------------------------------
 
-        if emergency:
+        obstacle_level = (
+            obstacle_assessment.level
+            if obstacle_assessment is not None
+            else ThreatLevel.CLEAR
+        )
+
+        if emergency or obstacle_level == ThreatLevel.EMERGENCY:
 
             self.state = BehaviorState.EMERGENCY
 
@@ -118,13 +127,17 @@ class BehaviorManager:
 
             self.state = BehaviorState.STOP_AT_RED
 
-        elif (
+        elif obstacle_level == ThreatLevel.FOLLOW or (
             vehicle_ahead
             and
             front_distance < config.FOLLOW_DISTANCE
         ):
 
             self.state = BehaviorState.FOLLOW
+
+        elif obstacle_level == ThreatLevel.CAUTION:
+
+            self.state = BehaviorState.CAUTION
 
         elif (
 

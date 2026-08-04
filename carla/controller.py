@@ -19,6 +19,15 @@ import sys
 import numpy as np
 import tensorflow as tf
 
+# Avoid reserving all GPU memory in the long-running CARLA process.
+try:
+    for _gpu in tf.config.list_physical_devices("GPU"):
+        tf.config.experimental.set_memory_growth(_gpu, True)
+except RuntimeError as _gpu_error:
+    print(f"[Controller] GPU memory growth unchanged: {_gpu_error}")
+
+tf.config.optimizer.set_jit(False)
+
 
 # preprocess.py and config.py live in ../src relative to this file
 # (project layout: carla_new/carla/controller.py, carla_new/src/preprocess.py).
@@ -53,7 +62,15 @@ class SteeringPredictor:
         # measure against untrusted .keras files. Since this file was
         # trained locally and its source is trusted, disabling safe mode
         # here is fine.
-        self.model = tf.keras.models.load_model(model_path, safe_mode=False)
+        # This model is only used for prediction. Loading without its training
+        # compile state avoids XLA/JIT kernels that can conflict with other
+        # native inference runtimes in a long-running CARLA process.
+        self.model = tf.keras.models.load_model(
+            model_path,
+            safe_mode=False,
+            compile=False,
+        )
+        self.model.jit_compile = False
 
     def predict(self, frame_rgb):
         """
@@ -252,50 +269,33 @@ class Controller:
     def predict(self, frame_rgb):
         """Raw CNN steering prediction (unsmoothed) — exposed for debugging/logging."""
         return self.predictor.predict(frame_rgb)
+    def get_cnn_steering(self, frame_rgb):
+        """
+        Returns smoothed CNN steering only.
+        """
+
+        raw = self.predictor.predict(frame_rgb)
+
+        steer = self.smoother.update(raw)
+
+        return steer
 
     def compute_control(
-            self,
-            frame_rgb,
-            current_speed_kmh,
-            radar_reading=None,
+                self,
+                current_speed_kmh,
         ):
             """
-            Compute steering and speed.
-
-            Steering:
-                CNN
-
-            Speed:
-                PID
-
-            Adaptive Cruise Control is responsible
-            for updating the PID target speed.
+            Computes only throttle and brake.
+            Steering is computed outside using the fusion module.
             """
-
-            # -----------------------------
-            # CNN Steering
-            # -----------------------------
-
-            raw_steer = self.predictor.predict(frame_rgb)
-
-            steer = self.smoother.update(raw_steer)
-
-            # -----------------------------
-            # PID Speed
-            # -----------------------------
 
             throttle, brake = self.speed_controller.step(
                 current_speed_kmh
             )
 
             return {
-
-                "steer": steer,
-
                 "throttle": throttle,
-
                 "brake": brake,
-
             }
 
     def reset(self):

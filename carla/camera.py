@@ -13,9 +13,11 @@ in controller.py.
 """
 
 import math
+import time
 
 import numpy as np
 import carla
+from perception.obstacle_types import RadarDetection
 
 
 class CameraManager:
@@ -27,6 +29,7 @@ class CameraManager:
         fov=90,
         x=2.5,
         z=1.5,
+        sensor_tick=0.1,
     ):
         self.vehicle = vehicle
         self.world = vehicle.get_world()
@@ -37,15 +40,18 @@ class CameraManager:
         self.fov = fov
         self.mount_x = x
         self.mount_z = z
+        self.sensor_tick = sensor_tick
 
         self.sensor = None
         self._latest_frame = None
+        self._latest_timestamp = 0.0
 
     def spawn_camera(self):
         camera_bp = self.blueprint_library.find("sensor.camera.rgb")
         camera_bp.set_attribute("image_size_x", str(self.width))
         camera_bp.set_attribute("image_size_y", str(self.height))
         camera_bp.set_attribute("fov", str(self.fov))
+        camera_bp.set_attribute("sensor_tick", str(self.sensor_tick))
 
         transform = carla.Transform(
             carla.Location(x=self.mount_x, z=self.mount_z)
@@ -63,15 +69,24 @@ class CameraManager:
         # CARLA's raw buffer is BGRA. Convert to RGB here so every
         # downstream consumer (preprocess.py, model) sees the same
         # channel order the AgentHuman training images used.
-        array = np.frombuffer(image.raw_data, dtype=np.uint8)
-        array = array.reshape((image.height, image.width, 4))  # BGRA
-        bgr = array[:, :, :3]
-        rgb = bgr[:, :, ::-1]  # BGR -> RGB
-        self._latest_frame = np.ascontiguousarray(rgb)
+        try:
+            array = np.frombuffer(image.raw_data, dtype=np.uint8)
+            array = array.reshape((image.height, image.width, 4))  # BGRA
+            bgr = array[:, :, :3]
+            rgb = bgr[:, :, ::-1]  # BGR -> RGB
+            self._latest_frame = np.ascontiguousarray(rgb)
+            self._latest_timestamp = float(
+                getattr(image, "timestamp", time.monotonic())
+            )
+        except Exception as error:
+            print(f"[CameraManager] Dropped invalid camera frame: {error}")
 
     def get_frame(self):
         """Returns the latest RGB frame (H, W, 3) uint8, or None if not ready yet."""
         return self._latest_frame
+
+    def get_timestamp(self):
+        return self._latest_timestamp
 
     def destroy(self):
         if self.sensor is not None and self.sensor.is_alive:
@@ -95,6 +110,8 @@ class RadarManager:
         range_m=30.0,
         x=2.0,
         z=1.0,
+        sensor_tick=0.1,
+        points_per_second=700,
     ):
         self.vehicle = vehicle
         self.world = vehicle.get_world()
@@ -105,38 +122,39 @@ class RadarManager:
         self.range_m = range_m
         self.mount_x = x
         self.mount_z = z
+        self.sensor_tick = sensor_tick
+        self.points_per_second = points_per_second
 
-        self.sensor = None
-        # (distance_m, relative_velocity_m_s) of the closest in-path detection
-        self._closest = None
+        self.sensors = {}
+        self._detections = {}
 
-    def spawn_radar(self):
+    def _spawn_one(self, name, transform, horizontal_fov=None, range_m=None):
         radar_bp = self.blueprint_library.find("sensor.other.radar")
-        radar_bp.set_attribute("horizontal_fov", str(self.horizontal_fov))
+        radar_bp.set_attribute("horizontal_fov", str(horizontal_fov or self.horizontal_fov))
         radar_bp.set_attribute("vertical_fov", str(self.vertical_fov))
-        radar_bp.set_attribute("range", str(self.range_m))
-
-        transform = carla.Transform(
-            carla.Location(x=self.mount_x, z=self.mount_z)
-        )
-
-        self.sensor = self.world.spawn_actor(
+        radar_bp.set_attribute("range", str(range_m or self.range_m))
+        radar_bp.set_attribute("points_per_second", str(self.points_per_second))
+        radar_bp.set_attribute("sensor_tick", str(self.sensor_tick))
+        sensor = self.world.spawn_actor(
             radar_bp, transform, attach_to=self.vehicle
         )
-        self.sensor.listen(self._on_radar)
+        sensor.listen(lambda data, sensor_name=name: self._on_radar(sensor_name, data))
+        self.sensors[name] = sensor
+        self._detections[name] = []
+        return sensor
 
-        print("[RadarManager] Radar spawned")
-        return self.sensor
+    def spawn_radar(self):
+        self._spawn_one(
+            "front",
+            carla.Transform(carla.Location(x=self.mount_x, z=self.mount_z)),
+        )
 
-    def _on_radar(self, radar_data):
-        closest_depth = None
-        closest_velocity = 0.0
+        print("[RadarManager] Front emergency-braking radar spawned")
+        return self.sensors["front"]
 
-        # Only consider detections close to the vehicle's forward axis
-        # (small azimuth/altitude) to approximate "in our lane", and
-        # ignore ground clutter by requiring a minimum depth.
-        azimuth_limit = math.radians(10.0)
-
+    def _on_radar(self, sensor_name, radar_data):
+        detections = []
+        azimuth_limit = math.radians(12.0 if sensor_name == "front" else 30.0)
         for detection in radar_data:
             if abs(detection.azimuth) > azimuth_limit:
                 continue
@@ -146,24 +164,55 @@ class RadarManager:
                 # Too close / likely ground clutter right at the sensor
                 continue
 
-            if closest_depth is None or detection.depth < closest_depth:
-                closest_depth = detection.depth
-                closest_velocity = detection.velocity
+            detections.append(
+                RadarDetection(
+                    distance=float(detection.depth),
+                    relative_velocity=float(detection.velocity),
+                    azimuth=float(detection.azimuth),
+                    altitude=float(detection.altitude),
+                    timestamp=float(getattr(radar_data, "timestamp", time.monotonic())),
+                    sensor=sensor_name,
+                )
+            )
+        # A CARLA radar reports a point cloud, not one point per object. Keep
+        # the nearest return in each small angular bin to avoid creating a
+        # separate track for every ray on the same obstacle.
+        angular_bins = {}
+        for item in detections:
+            key = round(math.degrees(item.azimuth) / 2.0)
+            previous = angular_bins.get(key)
+            if previous is None or item.distance < previous.distance:
+                angular_bins[key] = item
+        self._detections[sensor_name] = sorted(
+            angular_bins.values(), key=lambda item: item.distance
+        )
 
-        if closest_depth is not None:
-            self._closest = (closest_depth, closest_velocity)
-        else:
-            self._closest = None
+    def get_detections(self, now=None, max_age=0.5):
+        if now is None:
+            now = max(
+                (item.timestamp for values in self._detections.values() for item in values),
+                default=0.0,
+            )
+        return [
+            item for values in self._detections.values() for item in values
+            if now - item.timestamp <= max_age
+        ]
 
     def get_closest_obstacle(self):
         """Returns (distance_m, relative_velocity_m_s) or None if nothing detected."""
-        return self._closest
+        front = self._detections.get("front", [])
+        if not front:
+            return None
+        closest = front[0]
+        return closest.distance, closest.relative_velocity
 
     def destroy(self):
-        if self.sensor is not None and self.sensor.is_alive:
-            self.sensor.stop()
-            self.sensor.destroy()
-            self.sensor = None
+        for sensor in self.sensors.values():
+            if sensor is not None and sensor.is_alive:
+                sensor.stop()
+                sensor.destroy()
+        self.sensors = {}
+        self._detections = {}
         print("[RadarManager] Radar destroyed")
 
 

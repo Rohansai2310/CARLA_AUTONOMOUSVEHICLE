@@ -23,6 +23,12 @@ TICK_DT = 0.10
 EGO_SPAWN_INDEX = 0
 DESTINATION_INDEX = 30
 TRAFFIC_COUNT = 10
+SPAWN_LEAD_VEHICLE = False
+LEAD_VEHICLE_DISTANCE_M = 20.0
+TRAFFIC_MIN_DISTANCE_M = 2.5
+TRAFFIC_SPEED_DIFFERENCE_PERCENT = 10.0
+TRAFFIC_SPAWN_CLEARANCE_M = 15.0
+
 
 TARGET_SPEED_KMH = 18.0
 
@@ -65,6 +71,8 @@ MAX_BRAKE = 1.0
 CAMERA_WIDTH = 400
 CAMERA_HEIGHT = 300
 CAMERA_FOV = 90
+CAMERA_SENSOR_TICK = 0.10
+ENABLE_OPENCV_VISUALIZATION = False
 
 
 # ============================================================
@@ -76,6 +84,8 @@ RADAR_HORIZONTAL_FOV = 35
 RADAR_VERTICAL_FOV = 20
 
 RADAR_RANGE = 20
+RADAR_SENSOR_TICK = 0.10
+RADAR_POINTS_PER_SECOND = 700
 
 
 # ============================================================
@@ -147,3 +157,14 @@ JUNCTION_LOOKAHEAD_DISTANCE = 5.0
 FOLLOW_DISTANCE = 12.0
 
 ENABLE_BEHAVIOR_DEBUG = True
+
+# ============================================================
+# Front-radar following and emergency braking
+# ============================================================
+
+OBSTACLE_TRACK_TIMEOUT = 0.75
+EMERGENCY_TTC_SECONDS = 1.5
+CAUTION_TTC_SECONDS = 4.0
+REACTION_TIME_SECONDS = 1.0
+BRAKING_DECELERATION_MPS2 = 5.0
+MINIMUM_OBSTACLE_GAP_M = 3.0

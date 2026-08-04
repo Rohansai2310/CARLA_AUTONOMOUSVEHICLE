@@ -28,6 +28,12 @@ class RoutePlanner:
             end_location
         )
 
+        if not self.route:
+            raise RuntimeError(
+                "CARLA could not generate a route between the selected source "
+                "and destination."
+            )
+
         print("=" * 60)
         print(f"Route Generated : {len(self.route)} waypoints")
         print("=" * 60)
