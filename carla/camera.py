@@ -89,9 +89,13 @@ class CameraManager:
         return self._latest_timestamp
 
     def destroy(self):
-        if self.sensor is not None and self.sensor.is_alive:
-            self.sensor.stop()
-            self.sensor.destroy()
+        if self.sensor is not None:
+            try:
+                if self.sensor.is_alive:
+                    self.sensor.stop()
+                    self.sensor.destroy()
+            except RuntimeError:
+                pass
             self.sensor = None
         print("[CameraManager] Camera destroyed")
 
@@ -208,9 +212,14 @@ class RadarManager:
 
     def destroy(self):
         for sensor in self.sensors.values():
-            if sensor is not None and sensor.is_alive:
-                sensor.stop()
-                sensor.destroy()
+            if sensor is None:
+                continue
+            try:
+                if sensor.is_alive:
+                    sensor.stop()
+                    sensor.destroy()
+            except RuntimeError:
+                pass
         self.sensors = {}
         self._detections = {}
         print("[RadarManager] Radar destroyed")
@@ -230,19 +239,28 @@ class CollisionManager:
 
         self.sensor = None
         self._last_collision = None  # (other_actor_type, impulse_magnitude)
+        self._active = False
 
     def spawn_sensor(self):
         collision_bp = self.blueprint_library.find("sensor.other.collision")
         self.sensor = self.world.spawn_actor(
             collision_bp, carla.Transform(), attach_to=self.vehicle
         )
+        self._active = True
         self.sensor.listen(self._on_collision)
         print("[CollisionManager] Collision sensor spawned")
         return self.sensor
 
     def _on_collision(self, event):
-        other = event.other_actor
-        other_type = other.type_id if other is not None else "unknown"
+        if not self._active:
+            return
+        try:
+            other = event.other_actor
+            other_type = other.type_id if other is not None else "unknown"
+        except RuntimeError:
+            # The other actor can disappear while an asynchronous collision
+            # callback is still queued during simulator shutdown.
+            return
 
         impulse = event.normal_impulse
         magnitude = (impulse.x**2 + impulse.y**2 + impulse.z**2) ** 0.5
@@ -255,8 +273,13 @@ class CollisionManager:
         return self._last_collision
 
     def destroy(self):
-        if self.sensor is not None and self.sensor.is_alive:
-            self.sensor.stop()
-            self.sensor.destroy()
+        self._active = False
+        if self.sensor is not None:
+            try:
+                if self.sensor.is_alive:
+                    self.sensor.stop()
+                    self.sensor.destroy()
+            except RuntimeError:
+                pass
             self.sensor = None
         print("[CollisionManager] Collision sensor destroyed")

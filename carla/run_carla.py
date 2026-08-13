@@ -11,6 +11,8 @@ modules together and drives the simulation loop.
 """
 
 import argparse
+import os
+from pathlib import Path
 import sys
 import time
 
@@ -18,12 +20,40 @@ import cv2
 
 cv2.setNumThreads(1)
 
-CARLA_PYTHONAPI = "/home/rohan-sai/CARLA/CARLA_0.9.16/PythonAPI/carla"
+def configure_carla_python_api():
+    """Expose CARLA's navigation agents without a machine-specific path."""
+    configured_path = os.environ.get("CARLA_PYTHONAPI")
+    carla_root = os.environ.get("CARLA_ROOT")
 
-if CARLA_PYTHONAPI not in sys.path:
-    sys.path.insert(0, CARLA_PYTHONAPI)
+    candidates = []
+    if configured_path:
+        candidates.append(Path(configured_path).expanduser())
+    if carla_root:
+        candidates.append(Path(carla_root).expanduser() / "PythonAPI" / "carla")
 
-import carla
+    for candidate in candidates:
+        if candidate.is_dir():
+            candidate_string = str(candidate.resolve())
+            if candidate_string not in sys.path:
+                sys.path.insert(0, candidate_string)
+            return
+
+    if candidates:
+        checked = ", ".join(str(path) for path in candidates)
+        raise SystemExit(
+            "CARLA PythonAPI directory not found. Checked: " + checked
+        )
+
+
+configure_carla_python_api()
+
+try:
+    import carla
+except ModuleNotFoundError as error:
+    raise SystemExit(
+        "CARLA Python client is not installed. Activate the project virtual "
+        "environment and run: python3 -m pip install -r requirements.txt"
+    ) from error
 from perception.perception_manager import PerceptionManager
 from localization.localization import Localization
 import config
@@ -39,6 +69,8 @@ from steering.vision_controller import VisionController
 from steering.steering_fusion import SteeringFusion
 from route_input import print_spawn_points, select_route
 from safety_metrics import SafetyMetrics
+from recording_camera import RecordingCameraManager
+from braking_demo import BrakingDemo, BrakingDemoStage
 
 
 # ==============================================================================
@@ -70,26 +102,26 @@ def advance_world(world):
         world.wait_for_tick()
 
 
-def mode_label(state):
-    """Which controller is currently driving steering, for logging."""
-    if state in (BehaviorState.CRUISE, BehaviorState.CAUTION):
-        return "CNN"
-    if state in (BehaviorState.JUNCTION, BehaviorState.FOLLOW):
-        return "PurePursuit"
-    return "STOP"
+def route_progress(vehicle, route):
+    """Return nearest-route progress and distance to the destination."""
+    location = vehicle.get_location()
+    closest_index = min(
+        range(len(route)),
+        key=lambda index: location.distance(route[index][0].transform.location),
+    )
+    progress = 100.0 * closest_index / max(1, len(route) - 1)
+    remaining = location.distance(route[-1][0].transform.location)
+    return progress, remaining
 
 
-def traffic_light_label(traffic_info):
-    light = traffic_info.get("traffic_light")
-    return light.name if light is not None else "NONE"
-
-
-def log_status(state, control_dict, speed_kmh, traffic_info, radar_reading):
-    radar_label = f"{radar_reading[0]:.1f}m" if radar_reading is not None else "None"
+def log_demo_status(state, control_dict, speed_kmh, fusion, vehicle, route):
+    """One concise status line for the normal route-completion demo."""
+    progress, remaining = route_progress(vehicle, route)
     print(
-        f"{mode_label(state)} | State: {state.name} | "
-        f"Speed: {speed_kmh:.1f} km/h | Steer: {control_dict['steer']:.2f} | "
-        f"Light: {traffic_light_label(traffic_info)} | Radar: {radar_label}"
+        f"[DRIVE] {progress:5.1f}% | {remaining:6.1f} m remaining | "
+        f"{speed_kmh:4.1f} km/h | {state.name:<11} | "
+        f"steering={fusion['source']:<12} | "
+        f"throttle={control_dict['throttle']:.2f} brake={control_dict['brake']:.2f}"
     )
 
 
@@ -152,6 +184,28 @@ def destination_reached(vehicle, route, threshold_m=5.0):
     return vehicle.get_location().distance(final_wp.transform.location) < threshold_m
 
 
+def route_transform_at_distance(route, distance_m, height_offset=0.5):
+    """Return a road-aligned transform approximately distance_m along route."""
+    if not route:
+        return None
+    travelled = 0.0
+    previous = route[0][0].transform.location
+    for waypoint, _road_option in route[1:]:
+        location = waypoint.transform.location
+        travelled += previous.distance(location)
+        if travelled >= distance_m:
+            return carla.Transform(
+                carla.Location(
+                    x=location.x,
+                    y=location.y,
+                    z=location.z + height_offset,
+                ),
+                waypoint.transform.rotation,
+            )
+        previous = location
+    return None
+
+
 # ==============================================================================
 # Behavior -> control selection
 # ==============================================================================
@@ -178,22 +232,85 @@ def parse_args(argv=None):
         action="store_true",
         help="Show all available source/destination spawn points and exit",
     )
+    parser.add_argument(
+        "--record-video",
+        help="Record a 1280x720 third-person MP4 of the autonomous run",
+    )
+    parser.add_argument(
+        "--traffic-count",
+        type=int,
+        help="Override background traffic count for a repeatable scenario",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="CARLA server host (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=2000,
+        help="CARLA RPC port (default: 2000)",
+    )
+    demo_group = parser.add_mutually_exclusive_group()
+    demo_group.add_argument(
+        "--braking-demo",
+        action="store_true",
+        help="Record a stopped-lead braking and automatic-resume demonstration",
+    )
+    demo_group.add_argument(
+        "--follow-demo",
+        action="store_true",
+        help="Stop behind a lead vehicle, resume, and continue to the destination",
+    )
+    parser.add_argument(
+        "--demo-lead-distance",
+        type=float,
+        default=20.0,
+        help="Initial stopped lead-vehicle distance (default: 20 m)",
+    )
+    parser.add_argument(
+        "--demo-stop-duration",
+        type=float,
+        default=3.0,
+        help="Seconds to hold after the ego stops before releasing the lead (default: 3)",
+    )
+    parser.add_argument(
+        "--demo-lead-speed",
+        type=float,
+        default=15.0,
+        help="Lead-vehicle speed after release in km/h (default: 15)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
+    demo_enabled = args.braking_demo or args.follow_demo
+    if args.demo_lead_distance <= 0:
+        raise ValueError("--demo-lead-distance must be greater than zero.")
+    if args.demo_stop_duration < 0:
+        raise ValueError("--demo-stop-duration cannot be negative.")
+    if args.demo_lead_speed <= 0:
+        raise ValueError("--demo-lead-speed must be greater than zero.")
     vehicle_manager = None
     camera_manager = None
     radar_manager = None
     collision_manager = None
+    recording_camera = None
+    braking_demo = None
     metrics = SafetyMetrics()
 
     try:
         # ------------------------------------------------------------
         # Vehicles (VehicleManager owns its own client/world connection)
         # ------------------------------------------------------------
-        vehicle_manager = VehicleManager(spawn_index=config.EGO_SPAWN_INDEX)
+        vehicle_manager = VehicleManager(
+            host=args.host,
+            port=args.port,
+            traffic_manager_port=8000 + (args.port - 2000),
+            spawn_index=config.EGO_SPAWN_INDEX,
+        )
         spawn_points = vehicle_manager.map.get_spawn_points()
         if args.list_points:
             print_spawn_points(
@@ -240,6 +357,15 @@ def main(argv=None):
         collision_manager = CollisionManager(ego_vehicle)
         collision_manager.spawn_sensor()
 
+        record_path = args.record_video
+        if args.braking_demo and not record_path:
+            record_path = "outputs/recordings/braking_demo.mp4"
+        if record_path:
+            recording_camera = RecordingCameraManager(
+                ego_vehicle, record_path
+            )
+            recording_camera.spawn()
+
         # ------------------------------------------------------------
         # Route: ego's actual spawned location -> configured destination
         # ------------------------------------------------------------
@@ -249,23 +375,46 @@ def main(argv=None):
         route_planner.set_destination(ego_vehicle.get_location(), destination)
         route = route_planner.route
 
+        traffic_count = 0 if demo_enabled else (
+            args.traffic_count
+            if args.traffic_count is not None
+            else config.TRAFFIC_COUNT
+        )
         vehicle_manager.spawn_traffic(
-            count=config.TRAFFIC_COUNT,
+            count=traffic_count,
             minimum_distance=config.TRAFFIC_MIN_DISTANCE_M,
             speed_difference=config.TRAFFIC_SPEED_DIFFERENCE_PERCENT,
             spawn_clearance=config.TRAFFIC_SPAWN_CLEARANCE_M,
         )
-        if config.SPAWN_LEAD_VEHICLE:
+        if demo_enabled:
+            lead_transform = route_transform_at_distance(
+                route, args.demo_lead_distance
+            )
+            if lead_transform is None:
+                raise RuntimeError("Route is too short for the demo lead vehicle.")
+            lead = vehicle_manager.spawn_lead_vehicle(
+                distance=args.demo_lead_distance,
+                autopilot=False,
+                transform=lead_transform,
+            )
+            if lead is None:
+                raise RuntimeError("Demo lead vehicle could not be spawned.")
+            braking_demo = BrakingDemo(hold_seconds=args.demo_stop_duration)
+            mode = "full-route follow demo" if args.follow_demo else "braking demo"
+            print(f"[Demo] {mode} ready: lead vehicle is stationary.")
+        elif config.SPAWN_LEAD_VEHICLE:
             vehicle_manager.spawn_lead_vehicle(
                 distance=config.LEAD_VEHICLE_DISTANCE_M
             )
 
         draw_route(world, route)
 
-        print("=" * 60)
-        print("Destination Selected")
-        print(destination)
-        print("=" * 60)
+        print("\n=============== AUTONOMOUS ROUTE ===============")
+        print(f"Route waypoints : {len(route)}")
+        print(f"Destination     : ({destination.x:.1f}, {destination.y:.1f}, {destination.z:.1f})")
+        print(f"Target speed    : {config.TARGET_SPEED_KMH:.1f} km/h")
+        print("Status          : READY — autonomous driving started")
+        print("==================================================\n")
 
         # ------------------------------------------------------------
         # Controllers / behavior / rules
@@ -274,7 +423,11 @@ def main(argv=None):
         controller = Controller(target_speed_kmh=config.TARGET_SPEED_KMH)
         vision_controller = VisionController()
 
-        steering_fusion = SteeringFusion()
+        steering_fusion = SteeringFusion(
+            smoothing_alpha=config.FUSION_SMOOTHING_ALPHA,
+            max_steer_delta=config.FUSION_MAX_STEER_DELTA,
+            route_weight=config.FUSION_ROUTE_WEIGHT,
+        )
         behavior_manager = BehaviorManager()
         traffic_rules = TrafficRules()
         perception_manager = PerceptionManager(config)
@@ -286,18 +439,15 @@ def main(argv=None):
         # ------------------------------------------------------------
         while camera_manager.get_frame() is None:
             advance_world(world)
-            pose = localization.update()
-            print("\n========== LOCALIZATION ==========")
-            print("Location :", pose["location"])
-            print("Rotation :", pose["rotation"])
-            print("Velocity :", pose["velocity"])
-            print("=================================\n")
+            localization.update()
 
         # ------------------------------------------------------------
         # Main control loop
         # ------------------------------------------------------------
+        tick_count = 0
         while True:
             advance_world(world)
+            tick_count += 1
 
             if collision_manager.get_last_collision() is not None:
                 metrics.record_collision()
@@ -333,23 +483,25 @@ def main(argv=None):
                 perception.obstacle_assessment,
             )
 
+            if braking_demo is not None:
+                release_lead = braking_demo.update(
+                    frame_timestamp,
+                    speed_kmh,
+                    perception.obstacle_assessment,
+                )
+                if release_lead:
+                    vehicle_manager.release_lead_vehicle(args.demo_lead_speed)
+                if recording_camera is not None:
+                    recording_camera.set_status(
+                        braking_demo.status(
+                            perception.obstacle_assessment, speed_kmh
+                        )
+                    )
+
             target_speed = acc.update(perception.obstacle_assessment, speed_kmh)
             if state == BehaviorState.JUNCTION:
                 target_speed = max(target_speed, 8.0)
             controller.set_target_speed(target_speed)
-
-            print("\n========== PERCEPTION ==========")
-            print("Lane Center      :", perception.lane_center)
-            print("Lane Angle       :", perception.lane_angle)
-            print("Vehicle Ahead    :", perception.vehicle_ahead)
-            print("Front Distance   :", perception.front_distance)
-            print("Traffic Light    :", perception.traffic_light)
-            print("Speed Limit      :", perception.speed_limit)
-            print("Threat Level     :", perception.obstacle_assessment.level.name)
-            print("Threat Reason    :", perception.obstacle_assessment.reason)
-            print("Tracked Obstacles:", len(perception.obstacles))
-            print("===============================\n")
-            
 
             # --------------------------------------------------
             # CNN Steering
@@ -359,7 +511,6 @@ def main(argv=None):
             # --------------------------------------------------
             # Vision Steering
             # --------------------------------------------------
-            print("1")
             vision_steer = vision_controller.compute_steering(
                 perception.lane_center,
                 perception.lane_angle,
@@ -370,7 +521,6 @@ def main(argv=None):
             # --------------------------------------------------
             # Pure Pursuit Steering
             # --------------------------------------------------
-            print("2")
             pp_steer = pure_pursuit.run_step(
                 ego_vehicle,
                 route,
@@ -379,7 +529,6 @@ def main(argv=None):
             # --------------------------------------------------
             # Steering Fusion
             # --------------------------------------------------
-            print("3")
             fusion = steering_fusion.fuse(
                 cnn_steer,
                 vision_steer,
@@ -391,13 +540,11 @@ def main(argv=None):
             # --------------------------------------------------
             # PID Speed
             # --------------------------------------------------
-            print("4")
             speed = controller.compute_control(
                 
                 speed_kmh,
                 
             )
-            print("5")
             # --------------------------------------------------
             # Final Control
             # --------------------------------------------------
@@ -428,30 +575,47 @@ def main(argv=None):
                     "brake": speed["brake"],
                 }
 
-            print("\n========== STEERING ==========")
-            print("CNN           :", cnn_steer)
-            print("Vision        :", vision_steer)
-            print("Pure Pursuit  :", pp_steer)
-            print("Final         :", fusion["steer"])
-            print("Source        :", fusion["source"])
-            print("==============================")
-
             if config.ENABLE_OPENCV_VISUALIZATION:
                 draw_obstacle_debug(frame_rgb, perception)
             
             apply_control(ego_vehicle, control_dict)
-            log_status(state, control_dict, speed_kmh, traffic_info, radar_reading)
+            if tick_count % config.DEMO_STATUS_INTERVAL_TICKS == 0:
+                log_demo_status(
+                    state, control_dict, speed_kmh, fusion, ego_vehicle, route
+                )
+
+            if (
+                args.braking_demo
+                and braking_demo is not None
+                and braking_demo.stage == BrakingDemoStage.COMPLETE
+            ):
+                if recording_camera is not None:
+                    recording_camera.set_status("BRAKING DEMO COMPLETE")
+                    for _ in range(20):
+                        advance_world(world)
+                print("\n[SUCCESS] Braking and automatic-resume demo completed.")
+                break
+
+            if (
+                args.follow_demo
+                and braking_demo is not None
+                and braking_demo.stage == BrakingDemoStage.COMPLETE
+                and recording_camera is not None
+            ):
+                recording_camera.set_status(
+                    f"SAFE FOLLOWING | LEAD {args.demo_lead_speed:.0f}km/h | "
+                    f"EGO {speed_kmh:.1f}km/h"
+                )
 
             if destination_reached(ego_vehicle, route):
                 apply_control(ego_vehicle, {"steer": 0.0, "throttle": 0.0, "brake": 1.0})
                 metrics.record_destination_completed()
-                print("[run_carla] Destination Reached")
+                if recording_camera is not None:
+                    recording_camera.set_status("DESTINATION REACHED  |  ROUTE COMPLETE")
+                    for _ in range(10):
+                        advance_world(world)
+                print("\n[SUCCESS] Destination reached — route completed safely.")
                 break
-        
-            print("----------------------------------------")
-            print("Radar :", radar_reading)
-            print("ACC Target Speed :", target_speed)
-            print("----------------------------------------")
 
     except KeyboardInterrupt:
         print("[run_carla] Interrupted by user.")
@@ -460,6 +624,8 @@ def main(argv=None):
         metrics.print_summary()
         if config.ENABLE_OPENCV_VISUALIZATION:
             cv2.destroyAllWindows()
+        if recording_camera is not None:
+            recording_camera.destroy()
         if collision_manager is not None:
             collision_manager.destroy()
         if radar_manager is not None:

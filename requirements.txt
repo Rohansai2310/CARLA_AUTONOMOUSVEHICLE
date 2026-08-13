@@ -1,5 +1,7 @@
+carla==0.9.16
+h5py
+matplotlib
+networkx
 numpy
 opencv-python-headless
 tensorflow
-h5py
-matplotlib

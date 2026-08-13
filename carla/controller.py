@@ -19,6 +19,8 @@ import sys
 import numpy as np
 import tensorflow as tf
 
+import config
+
 # Avoid reserving all GPU memory in the long-running CARLA process.
 try:
     for _gpu in tf.config.list_physical_devices("GPU"):
@@ -39,15 +41,16 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from preprocess import preprocess
-from config import MODEL_PATH
-import config
 
-print("=" * 60)
-print("CONFIG FILE :", config.__file__)
-print("MODEL PATH  :", config.MODEL_PATH)
-print("IMAGE HEIGHT:", getattr(config, "IMAGE_HEIGHT", "Not Found"))
-print("IMAGE WIDTH :", getattr(config, "IMAGE_WIDTH", "Not Found"))
-print("=" * 60)
+MODEL_PATH = config.MODEL_PATH
+
+if config.ENABLE_DEBUG_PRINTS:
+    print("=" * 60)
+    print("CONFIG FILE :", config.__file__)
+    print("MODEL PATH  :", config.MODEL_PATH)
+    print("IMAGE HEIGHT:", getattr(config, "IMAGE_HEIGHT", "Not Found"))
+    print("IMAGE WIDTH :", getattr(config, "IMAGE_WIDTH", "Not Found"))
+    print("=" * 60)
 
 
 # ==============================================================================
@@ -55,7 +58,8 @@ print("=" * 60)
 # ==============================================================================
 class SteeringPredictor:
     def __init__(self, model_path=MODEL_PATH):
-        print(f"[SteeringPredictor] Loading model: {model_path}")
+        if config.ENABLE_DEBUG_PRINTS:
+            print(f"[SteeringPredictor] Loading model: {model_path}")
         # safe_mode=False is required because model.py defines at least one
         # Lambda layer (e.g. a normalization/cropping step). Keras 3 blocks
         # deserializing arbitrary Python lambdas by default as a security
@@ -79,12 +83,14 @@ class SteeringPredictor:
         """
         processed = preprocess(frame_rgb)
         batch = np.expand_dims(processed, axis=0)  # (1, H, W, C)
-        print("Processed shape:", processed.shape)
-        print("Batch shape:", batch.shape)
+        if config.ENABLE_DEBUG_PRINTS:
+            print("Processed shape:", processed.shape)
+            print("Batch shape:", batch.shape)
         prediction = self.model.predict(batch, verbose=0)[0][0]
         
 
-        print(f"Raw CNN Prediction = {prediction:.4f}")
+        if config.ENABLE_DEBUG_PRINTS:
+            print(f"Raw CNN Prediction = {prediction:.4f}")
 
         
         steer = float(np.squeeze(prediction))
