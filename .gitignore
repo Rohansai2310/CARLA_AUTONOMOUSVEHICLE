@@ -10,8 +10,8 @@ CARLA/
 CARLA_0.9.16/
 
 # Models
-models/checkpoints/
 *.keras
+!models/checkpoints/best_model.keras
 *.h5
 
 # Datasets
@@ -21,7 +21,20 @@ datasets/
 # Logs
 logs/
 plots/
+outputs/
+recordings/
+*.mp4
 *.log
+
+# Presentation and poster artifacts
+*.pptx
+/poster_assets/
+/poster_output/
+/presentation_media/
+/POSTER_CONTEXT.md
+/CARLA_Autonomous_Vehicle_Final_7_Slides.pdf
+/docs/*PRESENTATION*
+/docs/*SPEAKING_GUIDE*
 
 # VS Code
 .vscode/

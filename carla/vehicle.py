@@ -15,6 +15,7 @@ class VehicleManager:
         self,
         host="127.0.0.1",
         port=2000,
+        traffic_manager_port=8000,
         timeout=10.0,
         ego_blueprint="vehicle.tesla.model3",
         spawn_index=0,
@@ -40,7 +41,7 @@ class VehicleManager:
         self.ego_vehicle = None
         self.lead_vehicle = None
         self.traffic_vehicles = []
-        self.traffic_manager = self.client.get_trafficmanager()
+        self.traffic_manager = self.client.get_trafficmanager(traffic_manager_port)
         synchronous = bool(self.world.get_settings().synchronous_mode)
         self.traffic_manager.set_synchronous_mode(synchronous)
         self.traffic_manager.set_random_device_seed(42)
@@ -50,23 +51,24 @@ class VehicleManager:
     # ------------------------------------------------------------------
     # Ego vehicle
     # ------------------------------------------------------------------
-    def spawn_lead_vehicle(self, distance=15.0):
+    def spawn_lead_vehicle(self, distance=15.0, autopilot=True, transform=None):
         if self.ego_vehicle is None:
             return None
 
-        ego_transform = self.ego_vehicle.get_transform()
-        forward = ego_transform.get_forward_vector()
-
-        spawn_location = ego_transform.location + carla.Location(
-            x=forward.x * distance,
-            y=forward.y * distance,
-            z=1.0,
-        )
-
-        spawn_transform = carla.Transform(
-            spawn_location,
-            ego_transform.rotation,
-        )
+        if transform is None:
+            ego_transform = self.ego_vehicle.get_transform()
+            forward = ego_transform.get_forward_vector()
+            spawn_location = ego_transform.location + carla.Location(
+                x=forward.x * distance,
+                y=forward.y * distance,
+                z=1.0,
+            )
+            spawn_transform = carla.Transform(
+                spawn_location,
+                ego_transform.rotation,
+            )
+        else:
+            spawn_transform = transform
 
         blueprint = self.blueprint_library.find(
             "vehicle.tesla.model3"
@@ -81,13 +83,45 @@ class VehicleManager:
             print("[VehicleManager] Could not spawn lead vehicle.")
             return None
 
-        self.lead_vehicle.set_autopilot(
-            True,
-            self.traffic_manager.get_port(),
-        )
+        if autopilot:
+            self.lead_vehicle.set_autopilot(
+                True,
+                self.traffic_manager.get_port(),
+            )
+        else:
+            self.lead_vehicle.set_autopilot(False)
+            self.lead_vehicle.apply_control(
+                carla.VehicleControl(throttle=0.0, brake=1.0, hand_brake=True)
+            )
 
-        print("[VehicleManager] Lead vehicle spawned.")
+        mode = "autopilot" if autopilot else "stopped for braking demo"
+        print(f"[VehicleManager] Lead vehicle spawned ({mode}).")
         return self.lead_vehicle
+
+    def release_lead_vehicle(self, target_speed_kmh=15.0):
+        """Release a demo lead vehicle and hand it to Traffic Manager."""
+        if self.lead_vehicle is None or not self.lead_vehicle.is_alive:
+            return False
+        self.lead_vehicle.apply_control(
+            carla.VehicleControl(throttle=0.0, brake=0.0, hand_brake=False)
+        )
+        self.lead_vehicle.set_autopilot(True, self.traffic_manager.get_port())
+        self.traffic_manager.auto_lane_change(self.lead_vehicle, False)
+        if hasattr(self.traffic_manager, "set_desired_speed"):
+            self.traffic_manager.set_desired_speed(
+                self.lead_vehicle, float(target_speed_kmh)
+            )
+        else:
+            speed_limit = max(1.0, float(self.lead_vehicle.get_speed_limit()))
+            difference = 100.0 * (1.0 - float(target_speed_kmh) / speed_limit)
+            self.traffic_manager.vehicle_percentage_speed_difference(
+                self.lead_vehicle, difference
+            )
+        print(
+            f"[VehicleManager] Lead vehicle released at "
+            f"approximately {target_speed_kmh:.1f} km/h."
+        )
+        return True
         
     def spawn_ego(self):
         spawn_points = self.map.get_spawn_points()
@@ -198,19 +232,29 @@ class VehicleManager:
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
+    @staticmethod
+    def _destroy_actor(actor):
+        if actor is None:
+            return
+        try:
+            if actor.is_alive:
+                actor.destroy()
+        except RuntimeError:
+            # CARLA may have already removed an actor while asynchronous
+            # simulator callbacks are being drained during shutdown.
+            pass
+
     def destroy(self):
         for actor in self.traffic_vehicles:
-            if actor is not None and actor.is_alive:
-                actor.destroy()
+            self._destroy_actor(actor)
         self.traffic_vehicles = []
         
         if self.lead_vehicle is not None:
-            if self.lead_vehicle.is_alive:
-                self.lead_vehicle.destroy()
+            self._destroy_actor(self.lead_vehicle)
             self.lead_vehicle = None
 
-        if self.ego_vehicle is not None and self.ego_vehicle.is_alive:
-            self.ego_vehicle.destroy()
+        if self.ego_vehicle is not None:
+            self._destroy_actor(self.ego_vehicle)
             self.ego_vehicle = None
 
         print("[VehicleManager] All vehicles destroyed")

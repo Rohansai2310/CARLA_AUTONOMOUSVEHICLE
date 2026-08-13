@@ -8,6 +8,7 @@ the autonomous driving project.
 
 Modify values here instead of changing individual modules.
 """
+import os
 from pathlib import Path
 # ============================================================
 # Simulation
@@ -46,6 +47,12 @@ LOOKAHEAD_GAIN = 0.35
 MAX_STEER = 1.0
 MAX_STEER_DELTA = 0.08
 
+# Final steering-fusion stabilization.  The fusion layer can switch sources
+# between frames, so its output needs its own smoothing after source selection.
+FUSION_SMOOTHING_ALPHA = 0.35
+FUSION_MAX_STEER_DELTA = 0.08
+FUSION_ROUTE_WEIGHT = 0.80
+
 SEARCH_WINDOW = 25
 
 
@@ -53,7 +60,7 @@ SEARCH_WINDOW = 25
 # Behavior Manager
 # ============================================================
 
-JUNCTION_LOOKAHEAD_DISTANCE = 10.0
+JUNCTION_LOOKAHEAD_DISTANCE = 5.0
 
 
 # ============================================================
@@ -101,7 +108,12 @@ COLLISION_HISTORY_LENGTH = 20
 
 BASE_DIR = Path(__file__).resolve().parent
 
-MODEL_PATH = BASE_DIR.parent / "models" / "checkpoints" / "best_model.keras"
+MODEL_PATH = Path(
+    os.environ.get(
+        "CARLA_MODEL_PATH",
+        BASE_DIR.parent / "models" / "checkpoints" / "best_model.keras",
+    )
+).expanduser()
 IMAGE_WIDTH = 200
 IMAGE_HEIGHT = 88
 
@@ -151,19 +163,19 @@ LANE_CHANGE_DISTANCE = 20.0
 # Logging
 # ============================================================
 
-ENABLE_DEBUG_PRINTS = True
-JUNCTION_LOOKAHEAD_DISTANCE = 5.0
+ENABLE_DEBUG_PRINTS = False
+DEMO_STATUS_INTERVAL_TICKS = 10
 
 FOLLOW_DISTANCE = 12.0
 
-ENABLE_BEHAVIOR_DEBUG = True
+ENABLE_BEHAVIOR_DEBUG = False
 
 # ============================================================
 # Front-radar following and emergency braking
 # ============================================================
 
 OBSTACLE_TRACK_TIMEOUT = 0.75
-EMERGENCY_TTC_SECONDS = 1.5
+EMERGENCY_TTC_SECONDS = 2.5
 CAUTION_TTC_SECONDS = 4.0
 REACTION_TIME_SECONDS = 1.0
 BRAKING_DECELERATION_MPS2 = 5.0

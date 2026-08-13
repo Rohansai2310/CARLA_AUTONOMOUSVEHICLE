@@ -1,6 +1,13 @@
 import carla
 
-from agents.navigation.global_route_planner import GlobalRoutePlanner
+try:
+    from agents.navigation.global_route_planner import GlobalRoutePlanner
+except ModuleNotFoundError as error:
+    raise ModuleNotFoundError(
+        "CARLA navigation agents were not found. Set CARLA_ROOT to the "
+        "extracted CARLA 0.9.16 directory (or CARLA_PYTHONAPI to its "
+        "PythonAPI/carla directory) before running this project."
+    ) from error
 
 
 class RoutePlanner:
